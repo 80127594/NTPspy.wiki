@@ -74,7 +74,7 @@ PROBE, RENAME, ABORT, CHECK_DATA, CHECK_TEXT: (unused)
 NEW_SESSION: Total required storage for incoming file (file size + filename length (if present))  
 XFER_DATA, XFER_TEXT: Length in bytes of valid data in payload field. Typically max-chunksize (4) except for final chunk of a particular stream.
 
-## 3. Session Procedure
+## 3. Protocol Operations
 
 ### 3.1. Session Initialization
 A client initiates a new transfer session by first sending a PROBE message to confirm the presence of NTPspy on the remote host. If the server responds with the matching magic number and protocol version, the client requests a session ID by  sending a NEW_SESSION message. The server allocates a session ID and returns it to the client.
@@ -95,3 +95,59 @@ When a transfer is complete, the client sends a RENAME message to finalize the s
 A client can abort an active session by sending an ABORT message with the session id field set to the corresponding session.
 
 ## 4. Server Processing Rules
+
+### 4.1 All NTP Datagrams
+
+If pkt.rootdelay matches self.magic, decapsulate NTPspy message and send to NTPspy message handler. Process timestamps as NTP v3 datagram, set mode to server. Embed the result, if present, of the NTPspy message processing into the response according to the mapping in 2.2
+
+### 4.2 All NTPspy messages
+
+Start by copying all input fields to the response. Set response.version to self.version. If the server is unable to process the message further, e.g. due to a lack of storage or protocol version mismatch, set response.status to FATAL_ERROR and return message to NTP handler. Process remaining messages according to value of function field.
+
+### 4.3 Probe message
+
+Set response version to server version and return to NTP handler.
+
+### 4.4 New session message
+
+Set status to FATAL_ERROR and return to NTP handler if:
+- the server lacks storage capacity for the amount of data in message payload
+- there are no session IDs available
+
+Set response.session to a valid session ID not currently in use and return to NTP handler.
+
+### 4.5 Transfer Data or Transfer Text
+
+Set status to FATAL_ERROR and return to NTP handler if:
+- the session ID is not valid
+- the server is out of storage capacity
+
+Set status to ERROR and return to NTP handler if:
+- the storage provider fails to save the payload in a non-fatal way
+
+Save the payload to the data or text buffer, depending on the function, associated with the session_id in such a way that preserves the sequence_number. Echo the provided message back.
+
+### 4.6 Check Data or Check Text
+
+Set status to FATAL_ERROR and return to NTP handler if:
+- the session ID is not valid
+
+Reassemble if needed the data or text buffer (depending on the function) associated with the session_id and calculate its CRC32. Copy this value to the response payload and return to the NTP handler.
+
+### 4.7 Rename Message
+
+Set status to FATAL_ERROR and return to NTP handler if:
+- the session ID is not valid
+
+Generate the permanent handle of the transferred data:
+- the contents of the text buffer associated with that session, if present
+- a procedurally generated name based on timestamp + session ID
+
+Reassemble the contents of the data buffer associated with that ID and store using the permanent handle. Set status to OK and return.
+
+### 4.8 Abort Message
+
+Set status to FATAL_ERROR and return to NTP handler if:
+- the session ID is not valid
+
+Delete the data and text buffers associated with the session_id. Release the session ID for reuse.
